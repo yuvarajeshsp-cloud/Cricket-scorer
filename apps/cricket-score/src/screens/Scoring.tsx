@@ -543,6 +543,12 @@ function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: Scori
   return (
     <Sheet open={open} onOpenChange={() => {}} dismissible={false} title={title} description={`${team} · ${isBatter ? "batting" : "bowling"}`}>
       <div className="flex flex-col gap-4">
+        {/* At the top, so it's never hidden below the list or the keyboard. */}
+        {canUndo ? (
+          <Button variant="outline" onClick={onUndo} className="h-11 self-start rounded-xl">
+            <Undo2 /> Undo last action
+          </Button>
+        ) : null}
         <PlayerPicker
           key={`${cur.needs}-${cur.batters.length}-${cur.overs.length}-${cur.wickets}`}
           sections={sections}
@@ -557,11 +563,6 @@ function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: Scori
             onPlayer(r, team, isBatter ? { type: "batter", id: r.player.id } : { type: "bowler", id: r.player.id })
           }}
         />
-        {canUndo ? (
-          <Button variant="ghost" onClick={onUndo}>
-            <Undo2 /> Undo last action
-          </Button>
-        ) : null}
       </div>
     </Sheet>
   )
