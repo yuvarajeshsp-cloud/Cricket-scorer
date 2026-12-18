@@ -451,3 +451,20 @@ export function toSnapshot(match: Match, st: MatchState): LiveSnapshot | null {
     updatedAt: Date.now(),
   }
 }
+
+/**
+ * Fix a wrong pick: the batter at the crease (or the bowler of the current over) was really
+ * `newId`. Their selection is rewritten in place, so what they did so far moves with them and
+ * nothing else has to be undone. Batter: every pick of `oldId` this innings (a retired batter
+ * who came back is picked twice). Bowler: only the current over's pick, earlier overs stay.
+ */
+export function replacePick(events: InningsEvent[], role: "batter" | "bowler", oldId: string, newId: string): InningsEvent[] {
+  if (oldId === newId) return events
+  if (role === "batter") return events.map((ev) => (ev.type === "batter" && ev.id === oldId ? { ...ev, id: newId } : ev))
+  let last = -1
+  events.forEach((ev, i) => {
+    if (ev.type === "bowler") last = i
+  })
+  if (last < 0 || (events[last] as { id: string }).id !== oldId) return events
+  return events.map((ev, i) => (i === last ? { type: "bowler", id: newId } : ev))
+}

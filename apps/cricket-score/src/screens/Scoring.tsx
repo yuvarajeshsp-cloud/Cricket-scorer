@@ -1,5 +1,5 @@
-import { useState } from "react"
-import { ArrowLeftRight, MoreHorizontal, Radio, Trophy, Undo2, UserMinus, Zap } from "lucide-react"
+import { useRef, useState } from "react"
+import { ArrowLeftRight, MoreHorizontal, Pencil, Radio, Trophy, Undo2, UserMinus, Zap } from "lucide-react"
 import { Badge, Button, cn } from "@rajesh-hub/ui"
 import type { DismissalKind, Extra, InningsEvent, Match, Player } from "../engine/types"
 import { DISMISSALS, oversText, plural, runRate, strikeRate, type MatchState, toScorecard } from "../engine/score"
@@ -21,6 +21,8 @@ export interface ScoringProps {
   /** Save a picked player and, for batters and bowlers, put them in the team (moving them if needed), then add the event. */
   onPlayer: (r: PickResult, team: string | null, ev: InningsEvent | null) => void
   onUndo: () => void
+  /** Fix a wrong pick: the batter at the crease / this over's bowler `oldId` was really the picked player. */
+  onReplace: (r: PickResult, team: string, role: "batter" | "bowler", oldId: string) => void
   onNextInnings: () => void
   onNewMatch: () => void
   onShare: () => void
@@ -33,6 +35,7 @@ export function Scoring(props: ScoringProps) {
   const [wicketOpen, setWicketOpen] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [retireOpen, setRetireOpen] = useState(false)
+  const [change, setChange] = useState<Change | null>(null)
 
   const ball = (b: Ball) => {
     vibrate(b.wicket ? 40 : b.runs >= 4 ? 25 : 12)
@@ -114,10 +117,18 @@ export function Scoring(props: ScoringProps) {
       {/* Batters + bowler */}
       <section className="shrink-0 rounded-3xl bg-card p-1.5 ring-1 ring-border [@media(min-height:780px)]:p-2">
         {[striker, nonStriker].map((b, i) => (
-          <div key={i} className={cn("flex items-center justify-between rounded-2xl px-3 py-1.5 [@media(min-height:780px)]:py-2.5", i === 0 && b && "bg-secondary")}>
+          <button
+            type="button"
+            key={i}
+            disabled={!b || cur.complete}
+            onClick={() => b && setChange({ role: "batter", id: b.id })}
+            aria-label={b ? `Change ${b.name}` : undefined}
+            className={cn("flex w-full items-center justify-between rounded-2xl px-3 py-1.5 text-left active:bg-muted [@media(min-height:780px)]:py-2.5", i === 0 && b && "bg-secondary")}
+          >
             <span className="flex min-w-0 items-center gap-2 font-semibold">
               <span className={cn("size-2 shrink-0 rounded-full", i === 0 && b ? "bg-teal" : "bg-transparent")} />
               <span className="truncate">{b ? b.name : <span className="text-muted-foreground">Waiting for batter…</span>}</span>
+              {b && !cur.complete ? <Pencil className="size-3.5 shrink-0 text-muted-foreground" /> : null}
             </span>
             {b ? (
               <span className="shrink-0 tabular-nums">
@@ -126,12 +137,19 @@ export function Scoring(props: ScoringProps) {
                 <span className="ml-2 hidden text-xs text-muted-foreground min-[380px]:inline">SR {strikeRate(b.runs, b.balls)}</span>
               </span>
             ) : null}
-          </div>
+          </button>
         ))}
         <div className="mt-1 flex items-center justify-between border-t px-3 pt-1.5 pb-1 text-sm [@media(min-height:780px)]:pt-2.5 [@media(min-height:780px)]:pb-1.5">
-          <span className="truncate text-muted-foreground">
-            Bowling: <span className="font-semibold text-foreground">{bowler?.name ?? "—"}</span>
-          </span>
+          <button
+            type="button"
+            disabled={!cur.bowler || cur.complete}
+            onClick={() => cur.bowler && setChange({ role: "bowler", id: cur.bowler })}
+            aria-label={bowler ? `Change ${bowler.name}` : undefined}
+            className="flex min-w-0 items-center gap-1.5 truncate text-left text-muted-foreground"
+          >
+            Bowling: <span className="truncate font-semibold text-foreground">{bowler?.name ?? "—"}</span>
+            {cur.bowler && !cur.complete ? <Pencil className="size-3.5 shrink-0" /> : null}
+          </button>
           {bowler ? (
             <span className="shrink-0 font-semibold tabular-nums">
               {oversText(bowler.balls)}-{bowler.maidens}-{bowler.runs}-{bowler.wickets}
@@ -293,7 +311,7 @@ export function Scoring(props: ScoringProps) {
           onEvent({ type: "retire", who, kind })
         }}
       />
-      <PlayerSheet {...props} canUndo={hasHistory} />
+      <PlayerSheet {...props} canUndo={hasHistory} change={change} onChangeDone={() => setChange(null)} />
     </div>
   )
 }
@@ -481,17 +499,40 @@ function RetireSheet({
 const needsKind = (k: DismissalKind) => k === "caught" || k === "run-out" || k === "stumped"
 
 /** Opens by itself whenever the innings needs a batter or a bowler before the next ball. */
-function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: ScoringProps & { canUndo: boolean }) {
+type Change = { role: "batter" | "bowler"; id: string }
+
+/**
+ * Picks the next batter / bowler when the match needs one, or — `change` — swaps a wrong pick
+ * (tap a batter or the bowler on the scoring screen) without undoing anything.
+ */
+function PlayerSheet({
+  match,
+  state,
+  players,
+  onPlayer,
+  onReplace,
+  onUndo,
+  canUndo,
+  change,
+  onChangeDone,
+}: ScoringProps & { canUndo: boolean; change: Change | null; onChangeDone: () => void }) {
   const cur = state.current!
-  const open = cur.needs !== null
-  const isBatter = cur.needs === "batter"
+  // Keep showing the change being made while the sheet slides away, so its title doesn't flip.
+  const lastChange = useRef<Change | null>(null)
+  if (change) lastChange.current = change
+  const view = cur.needs === null ? change ?? lastChange.current : null
+  const changing = view !== null
+  const open = cur.needs !== null || (cur.needs === null && change !== null)
+  const isBatter = view ? view.role === "batter" : cur.needs === "batter"
   const team = isBatter ? cur.batting : cur.bowling
   const otherTeam = isBatter ? cur.bowling : cur.batting
   const resolve = resolver(match, players)
   const started = cur.legalBalls > 0 || cur.overs.length > 0
 
   let title: string
-  if (isBatter) title = cur.batters.length === 0 ? "Striker" : cur.batters.length === 1 && !started ? "Non-striker" : "Next batter"
+  const oldName = changing ? resolve(view.id).name : ""
+  if (changing) title = `Change ${isBatter ? (view.id === cur.crease[0] ? "striker" : "non-striker") : "bowler"}`
+  else if (isBatter) title = cur.batters.length === 0 ? "Striker" : cur.batters.length === 1 && !started ? "Non-striker" : "Next batter"
   else title = cur.overs.length === 0 ? "Opening bowler" : `Over ${Math.floor(cur.legalBalls / 6) + 1} — who bowls?`
 
   const squad = (match.squads[team] ?? []).map(resolve)
@@ -501,12 +542,14 @@ function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: Scori
   const atCrease = new Set(cur.crease.filter((x): x is string => x !== null))
   const sections = isBatter
     ? [
-        { title: "Retired — can bat again", players: retired.map((b) => resolve(b.id)) },
+        ...(changing ? [] : [{ title: "Retired — can bat again", players: retired.map((b) => resolve(b.id)) }]),
         { title: `${team} squad`, players: squad.filter((p) => !batted.has(p.id) && !retiredIds.has(p.id)) },
       ]
     : [{ title: `${team} bowlers`, players: [...new Map([...cur.bowlers.map((b) => resolve(b.id)), ...squad].map((p) => [p.id, p])).values()] }]
 
   const disabledReason = (p: Player) => {
+    if (changing && p.id === view.id) return "Picked now"
+    if (changing && isBatter && retiredIds.has(p.id)) return "Retired"
     if (isBatter && atCrease.has(p.id)) return "Batting now"
     if (isBatter && batted.has(p.id)) return "Already batted"
     if (!isBatter && atCrease.has(p.id)) return "Batting now"
@@ -541,16 +584,27 @@ function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: Scori
   const guestName = isBatter ? `${team} batter ${cur.batters.length + 1}` : `${team} bowler ${cur.bowlers.length + 1}`
 
   return (
-    <Sheet open={open} onOpenChange={() => {}} dismissible={false} title={title} description={`${team} · ${isBatter ? "batting" : "bowling"}`}>
+    <Sheet
+      open={open}
+      onOpenChange={(o) => !o && changing && onChangeDone()}
+      dismissible={changing}
+      title={title}
+      description={changing ? `Replace ${oldName}. Their runs and balls so far move to the player you pick.` : `${team} · ${isBatter ? "batting" : "bowling"}`}
+    >
       <div className="flex flex-col gap-4">
+        {changing ? (
+          <Button variant="outline" onClick={onChangeDone} className="h-11 self-start rounded-xl">
+            Keep {oldName}
+          </Button>
+        ) : null}
         {/* At the top, so it's never hidden below the list or the keyboard. */}
-        {canUndo ? (
+        {!changing && canUndo ? (
           <Button variant="outline" onClick={onUndo} className="h-11 self-start rounded-xl">
             <Undo2 /> Undo last action
           </Button>
         ) : null}
         <PlayerPicker
-          key={`${cur.needs}-${cur.batters.length}-${cur.overs.length}-${cur.wickets}`}
+          key={`${changing ? `change-${view.id}` : cur.needs}-${cur.batters.length}-${cur.overs.length}-${cur.wickets}`}
           sections={sections}
           everyone={players}
           tagOf={tagOf}
@@ -560,7 +614,10 @@ function PlayerSheet({ match, state, players, onPlayer, onUndo, canUndo }: Scori
           guestName={guestName}
           onPick={(r) => {
             vibrate()
-            onPlayer(r, team, isBatter ? { type: "batter", id: r.player.id } : { type: "bowler", id: r.player.id })
+            if (changing) {
+              onReplace(r, team, isBatter ? "batter" : "bowler", view.id)
+              onChangeDone()
+            } else onPlayer(r, team, isBatter ? { type: "batter", id: r.player.id } : { type: "bowler", id: r.player.id })
           }}
         />
       </div>

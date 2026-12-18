@@ -183,3 +183,18 @@ test("balls faced per batter (for the PDF): wides left out, no-balls and byes in
   assert.deepEqual(s.batters.find((b) => b.id === "b")!.faced, ["4Nb", "2Lb", "1"])
   assert.equal(s.overs[0].bowlerId, "x")
 })
+
+test("change a wrong pick: runs and balls move with the batter; only this over's bowler changes", async () => {
+  const { replacePick } = await import("./score")
+  // A scores 4 off X; over ends; Y bowls the next over and is replaced by Z.
+  const evs: InningsEvent[] = [...start, ball(4), ball(0), ball(0), ball(0), ball(0), ball(0), { type: "bowler", id: "y" }, ball(1)]
+  const fixed = replacePick(replacePick(evs, "batter", "a", "c"), "bowler", "y", "z")
+  const s = computeInnings({ batting: "A", bowling: "B", events: fixed }, cfg)
+  assert.equal(s.batters.find((b) => b.id === "c")?.runs, 4)
+  assert.equal(s.batters.some((b) => b.id === "a"), false)
+  assert.equal(s.bowlers.find((b) => b.id === "x")?.balls, 6)
+  assert.equal(s.bowlers.find((b) => b.id === "z")?.runs, 1)
+  assert.equal(s.bowlers.some((b) => b.id === "y"), false)
+  // Replacing an earlier over's bowler is ignored.
+  assert.deepEqual(replacePick(evs, "bowler", "x", "z"), evs)
+})

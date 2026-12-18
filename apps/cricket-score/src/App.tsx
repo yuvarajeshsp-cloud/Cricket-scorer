@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { BottomNav, Toaster } from "@rajesh-hub/ui"
 import { useStore } from "@rajesh-hub/offline-store"
 import type { InningsEvent, Match, MatchSetup, Player } from "./engine/types"
-import { battingFirst, computeMatch, plural, toScorecard, toSnapshot } from "./engine/score"
+import { battingFirst, computeMatch, plural, replacePick, toScorecard, toSnapshot } from "./engine/score"
 import { live, liveUrl, newSecret } from "./live"
 import { newId, newPlayer, store, type AppData } from "./store"
 import type { PickResult } from "./components/PlayerPicker"
@@ -351,6 +351,23 @@ function ScorerApp({ groupRoute }: { groupRoute: string | null }) {
                 onEvent={addEvent}
                 onPlayer={(r, team, ev) => {
                   update((d) => applyPick(d, r, team, ev))
+                  if (match.groupId && r.isNew && !r.player.guest)
+                    addMissingGroupPlayers(match.groupId, [r.player]).catch(() => undefined)
+                }}
+                onReplace={(r, team, role, oldId) => {
+                  update((d) => {
+                    const picked = applyPick(d, r, team, null)
+                    return {
+                      ...picked,
+                      matches: picked.matches.map((m) => {
+                        if (m.id !== picked.currentId) return m
+                        const innings = [...m.innings]
+                        const last = innings[innings.length - 1]
+                        innings[innings.length - 1] = { ...last, events: replacePick(last.events, role, oldId, r.player.id) }
+                        return { ...m, innings }
+                      }),
+                    }
+                  })
                   if (match.groupId && r.isNew && !r.player.guest)
                     addMissingGroupPlayers(match.groupId, [r.player]).catch(() => undefined)
                 }}
